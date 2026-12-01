@@ -373,6 +373,20 @@ app.use("/api/kakaverify", requireAuth, requireRole("admin"));
 // the officer posts the record via POST /api/records.
 const BOARDS = new Set(["waec", "neco", "nabteb"]);
 const NECO_SUBTYPES = new Set(["SSCEINT", "SSCEEXT"]);
+// Official-source failures that mean "the service never delivered a check"
+// (no key, no phone, wrong payment, network, provider error). The ₦8,000 fee
+// is released for these so the officer can retry. A genuine "not-found" is
+// NOT in this set: the portal did answer, the candidate details are wrong.
+const SERVICE_FAILURES = new Set([
+  "not-configured",
+  "missing-phone",
+  "missing-credentials",
+  "network",
+  "bad-response",
+  "unavailable",
+  "purchase-failed",
+]);
+
 
 app.post("/api/verify", async (req, res) => {
   let claimedPayment = "";
@@ -470,6 +484,19 @@ app.post("/api/verify", async (req, res) => {
 
     const comparison = runComparison({ official, extracted, request: { examType, examNumber, examYear } });
 
+    // The provider never delivered a check (missing key/phone, network,
+    // provider error): release the fee so the same payment can fund a retry.
+    let paymentReleased = false;
+    if (!official?.ok && SERVICE_FAILURES.has(String(official?.reason || ""))) {
+      try {
+        await db.releasePayment(paymentReference);
+        paymentReleased = true;
+        claimedPayment = ""; // the outer catch must not release it twice
+      } catch (e) {
+        console.error("payment release after provider failure failed:", e);
+      }
+    }
+
     res.json({
       official,
       extracted,
@@ -477,6 +504,7 @@ app.post("/api/verify", async (req, res) => {
       board: examType,
       summary: summarizeComparison(comparison),
       status: comparison.verdict === "mismatch" ? "Escalated" : "Pending review",
+      paymentReleased,
     });
   } catch (e) {
     console.error("verify failed:", e);

@@ -123,8 +123,14 @@ console.log("\n3. payment gate");
   const first = await call("/api/verify", { method: "POST", token, body });
   check("paid run accepted", first.status === 200, String(first.status));
   const replay = await call("/api/verify", { method: "POST", token, body });
-  check("reused reference -> 402", replay.status === 402, String(replay.status));
-  check("reused reference is called out", /already been used/i.test(replay.data?.error || ""), replay.data?.error);
+  if (first.data?.paymentReleased) {
+    // The provider failed before delivering a check, so the fee was released
+    // on purpose: the same reference must still work for a retry.
+    check("released payment is reusable", replay.status === 200, String(replay.status));
+  } else {
+    check("reused reference -> 402", replay.status === 402, String(replay.status));
+    check("reused reference is called out", /already been used/i.test(replay.data?.error || ""), replay.data?.error);
+  }
 }
 
 console.log("\n4. happy path (WAEC) returns a full comparison");

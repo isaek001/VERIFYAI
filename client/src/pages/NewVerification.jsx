@@ -167,9 +167,16 @@ export default function NewVerification() {
         paymentReference: reference,
       });
       // That reference is now spent on this successful run.
-      setPaidReference("");
       setResult(data);
-      onToast(VERDICT_TOAST[data.comparison.verdict] || VERDICT_TOAST.incomplete);
+      if (data.paymentReleased) {
+        // The provider failed before doing any official check, so the server
+        // released the fee. Keep the reference for the retry.
+        setPaidReference(reference);
+        onToast("Official source unavailable — your ₦8,000 payment was not used. Retry once the provider is back.");
+      } else {
+        setPaidReference("");
+        onToast(VERDICT_TOAST[data.comparison.verdict] || VERDICT_TOAST.incomplete);
+      }
     } catch (e) {
       // A rejected reference (used/invalid) must not be retried for free.
       if (e.status === 402) setPaidReference("");
