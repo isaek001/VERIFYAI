@@ -545,7 +545,16 @@ app.post("/api/payments/initialize", wrap(async (req, res) => {
   }
 
   if (!config.paystackSecretKey || !config.paystackPublicKey) {
-    return res.status(503).json({ error: "Card payments are not configured on this server yet." });
+    const missing = [
+      !config.paystackSecretKey && "PAYSTACK_SECRET_KEY",
+      !config.paystackPublicKey && "PAYSTACK_PUBLIC_KEY",
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    return res.status(503).json({
+      error: `Card payments are not configured on this server (missing ${missing}). Add the Paystack keys, or set TEST_MODE=1 for a simulated demo.`,
+      missing,
+    });
   }
   if (rateLimited(`payments:${req.user.id}`, 20, 60 * 1000)) {
     return res.status(429).json({ error: "Too many payment attempts. Wait a minute and try again." });

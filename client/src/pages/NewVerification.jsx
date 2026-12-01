@@ -56,6 +56,9 @@ export default function NewVerification() {
   // (where the fee is released) does not make the officer pay twice.
   const [paidReference, setPaidReference] = useState("");
   const [testMode, setTestMode] = useState(false);
+  // false only once the server has told us it has neither Paystack keys nor
+  // test mode. Unknown (before the fetch) stays true so the button works.
+  const [paymentsReady, setPaymentsReady] = useState(true);
 
   // Test mode is a server setting; the UI only reflects it so the officer is
   // never misled into thinking a simulated run was a real check.
@@ -64,7 +67,9 @@ export default function NewVerification() {
     api
       .paymentConfig()
       .then((cfg) => {
-        if (alive) setTestMode(Boolean(cfg.testMode));
+        if (!alive) return;
+        setTestMode(Boolean(cfg.testMode));
+        setPaymentsReady(Boolean(cfg.testMode || cfg.configured));
       })
       .catch(() => {});
     return () => {
@@ -136,6 +141,10 @@ export default function NewVerification() {
     setErrors(found);
     if (Object.values(found).some(Boolean)) {
       onToast("Fix the highlighted fields, then try again.");
+      return;
+    }
+    if (!paymentsReady) {
+      onToast("Card payments are not configured on this server yet.");
       return;
     }
 
@@ -257,6 +266,7 @@ export default function NewVerification() {
         onRun={runVerify}
         busy={busy}
         testMode={testMode}
+        paymentsReady={paymentsReady}
       />
 
       {result && <ComparisonResults result={result} busy={busy} onSave={save} />}

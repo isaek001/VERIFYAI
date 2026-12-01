@@ -67,6 +67,7 @@ export default function IntakeForm({
   onRun,
   busy,
   testMode = false,
+  paymentsReady = true,
 }) {
   const needsYear = true; // every board requires the exam year to query the official record
 
@@ -184,19 +185,23 @@ export default function IntakeForm({
         <button className="btn ghost" onClick={onClear}>
           Clear form
         </button>
-        <button className="btn primary" onClick={onRun} disabled={busy}>
+        <button className="btn primary" onClick={onRun} disabled={busy || !paymentsReady}>
           <Icon d={icons.sparkles} size={16} />{" "}
           {busy
             ? "Processing..."
-            : testMode
-              ? "Simulate ₦8,000 & fetch result"
-              : "Pay ₦8,000 & fetch official result"}
+            : !paymentsReady
+              ? "Card payments unavailable"
+              : testMode
+                ? "Simulate ₦8,000 & fetch result"
+                : "Pay ₦8,000 & fetch official result"}
         </button>
       </div>
       <p className="fee-note">
-        {testMode
-          ? "Test mode: the ₦8,000 fee is simulated and the official record is a demo fixture. Nothing is charged."
-          : "The ₦8,000 verification fee covers all three results (WAEC, NECO, NABTEB). The official record is fetched and compared only after the payment succeeds."}
+        {!paymentsReady
+          ? "Card payments are not configured on this server yet. Add PAYSTACK_PUBLIC_KEY and PAYSTACK_SECRET_KEY, or enable TEST_MODE for a demo."
+          : testMode
+            ? "Test mode: the ₦8,000 fee is simulated and the official record is a demo fixture. Nothing is charged."
+            : "The ₦8,000 verification fee covers all three results (WAEC, NECO, NABTEB). The official record is fetched and compared only after the payment succeeds."}
       </p>
     </div>
   );

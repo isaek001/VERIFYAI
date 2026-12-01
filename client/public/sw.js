@@ -1,13 +1,14 @@
 // Verify AI service worker.
 //
 // Strategy:
-//   * navigations  -> network first, cached app shell as the offline fallback
+//   * navigations  -> network first (bypassing the HTTP cache), cached app
+//     shell as the offline fallback
 //   * same-origin static assets (/assets, /icons, manifest) -> cache first,
 //     filled on first use so repeat visits work offline
 //   * /api/*       -> always network: verification data must never be stale
 //
 // Bump VERSION to invalidate every cache in one go.
-const VERSION = "verify-ai-v1";
+const VERSION = "verify-ai-v2";
 const SHELL_CACHE = `shell-${VERSION}`;
 const STATIC_CACHE = `static-${VERSION}`;
 const SHELL = [
@@ -49,7 +50,7 @@ self.addEventListener("fetch", (event) => {
   // when the network is unreachable.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: "no-store" })
         .then((response) => {
           const copy = response.clone();
           caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy));
