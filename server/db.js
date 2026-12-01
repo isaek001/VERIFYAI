@@ -84,6 +84,26 @@ create table if not exists public.sessions (
   "createdAt" timestamptz not null default now()
 );
 
+-- Paystack verification fees. One successful payment buys exactly one
+-- fetch-and-compare run: consumePayment atomically claims an unused paid
+-- row before the providers are called.
+create table if not exists public.payments (
+  id           text primary key,
+  reference    text not null unique,
+  "userId"     text not null references public.users (id) on delete cascade,
+  amount       integer not null default 0,
+  currency     text not null default 'NGN',
+  status       text not null default 'pending',
+  "examType"   text not null default '',
+  "examNumber" text not null default '',
+  "examYear"   text not null default '',
+  "createdAt"  timestamptz not null default now(),
+  "verifiedAt" timestamptz,
+  "consumedAt" timestamptz
+);
+
+create index if not exists payments_reference_idx on public.payments (reference);
+
 -- Session expiry (added later; idempotent for existing installs). Rows
 -- created before the column existed get one full window from first boot —
 -- after that createSession always stamps its own expiry.
@@ -111,7 +131,7 @@ do $$
 declare t text;
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
-    foreach t in array array['users', 'records', 'sessions'] loop
+    foreach t in array array['users', 'records', 'sessions', 'payments'] loop
       execute format('alter table public.%I enable row level security', t);
       if not exists (
         select 1 from pg_policies
@@ -261,6 +281,87 @@ async function updateRecord(id, patch) {
   // Never hand photo bytes to callers; they fetch them via /api/uploads/:id.
   if (rows[0]) delete rows[0].imageData;
   return rows[0] || null;
+}
+
+// --- Payments (Paystack verification fee) ---------------------------------
+// A payment row tracks one Paystack transaction: pending -> success/failed,
+// then consumed once when its verification run starts (single use).
+
+async function createPayment(data) {
+  const id = `pay-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const { rows } = await pool.query(
+    `insert into public.payments
+       (id, reference, "userId", amount, currency, status, "examType", "examNumber", "examYear")
+     values ($1, $2, $3, $4, $5, 'pending', $6, $7, $8)
+     returning *`,
+    [
+      id,
+      String(data.reference || ""),
+      data.userId,
+      Number(data.amount) || 0,
+      data.currency || "NGN",
+      String(data.examType || ""),
+      String(data.examNumber || ""),
+      String(data.examYear || ""),
+    ]
+  );
+  return rows[0] || null;
+}
+
+async function getPaymentForUser(reference, userId) {
+  if (!reference || !userId) return null;
+  const { rows } = await pool.query(
+    'select * from public.payments where reference = $1 and "userId" = $2',
+    [reference, userId]
+  );
+  return rows[0] || null;
+}
+
+async function markPaymentStatus(reference, status) {
+  const { rows } = await pool.query(
+    `update public.payments
+        set status = $1,
+            "verifiedAt" = case when $1 = 'success' then now() else "verifiedAt" end
+      where reference = $2
+      returning *`,
+    [status, reference]
+  );
+  return rows[0] || null;
+}
+
+// Atomic single-use claim: only a paid, unused payment for this user is
+// consumed. Two concurrent verification requests can never both win.
+async function consumePayment(reference, userId) {
+  const { rows } = await pool.query(
+    `update public.payments
+        set "consumedAt" = now()
+      where reference = $1
+        and "userId" = $2
+        and status = 'success'
+        and "consumedAt" is null
+      returning *`,
+    [reference, userId]
+  );
+  return rows[0] || null;
+}
+
+// Undo a claim when the verification itself failed (server error), so the
+// officer is not charged for a response that never produced a result.
+async function releasePayment(reference) {
+  const { rows } = await pool.query(
+    `update public.payments
+        set "consumedAt" = null
+      where reference = $1 and status = 'success'
+      returning *`,
+    [reference]
+  );
+  return rows[0] || null;
+}
+
+// Remove a payment row (used by tests; no product flow deletes a receipt).
+async function deletePayment(reference) {
+  const { rowCount } = await pool.query("delete from public.payments where reference = $1", [reference]);
+  return rowCount > 0;
 }
 
 // --- Users & sessions -----------------------------------------------------
@@ -483,4 +584,10 @@ export default {
   getSessionUser,
   deleteSession,
   publicUser,
+  createPayment,
+  getPaymentForUser,
+  markPaymentStatus,
+  consumePayment,
+  releasePayment,
+  deletePayment,
 };

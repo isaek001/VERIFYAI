@@ -8,6 +8,8 @@ import { fetchOfficialResult, supportedBoards } from "./providers/index.js";
 import readResultImage from "./vision/index.js";
 import { runComparison, summarizeComparison } from "./compare.js";
 import kakaverify from "./providers/kakaverify.js";
+import paystack from "./providers/paystack.js";
+import { config } from "./config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -360,6 +362,8 @@ app.use("/api/analyze", requireAuth, requireRole("admin", "verifying"));
 // gated per method below.
 app.use("/api/records", requireAuth);
 app.use("/api/verify", requireAuth, requireRole("admin", "verifying"));
+// Verification fees: initialize + verify the Paystack transaction.
+app.use("/api/payments", requireAuth, requireRole("admin", "verifying"));
 // KakaVerify wallet + purchase endpoints spend real money — admin only.
 app.use("/api/kakaverify", requireAuth, requireRole("admin"));
 
@@ -371,6 +375,7 @@ const BOARDS = new Set(["waec", "neco", "nabteb"]);
 const NECO_SUBTYPES = new Set(["SSCEINT", "SSCEEXT"]);
 
 app.post("/api/verify", async (req, res) => {
+  let claimedPayment = "";
   try {
     const b = req.body || {};
     const examType = String(b.examType ?? "").toLowerCase().trim();
@@ -395,6 +400,7 @@ app.post("/api/verify", async (req, res) => {
     const gender = String(b.gender ?? "").trim();
     const serialNumber = String(b.serialNumber ?? "").trim();
     const pinCode = String(b.pinCode ?? "").trim();
+    const paymentReference = String(b.paymentReference ?? "").trim();
 
     const errors = [];
     if (!BOARDS.has(examType)) errors.push("Select an examination board (WAEC, NECO or NABTEB).");
@@ -407,9 +413,53 @@ app.post("/api/verify", async (req, res) => {
     if (errors.length) return res.status(400).json({ error: errors[0], errors });
 
     // Verifications burn provider/quota budget — cap each officer at 30/min.
+    // Checked before the payment is claimed so a throttled request never
+    // spends a paid reference.
     if (rateLimited(`verify:${req.user?.id || req.ip}`, 30, 60 * 1000)) {
       return res.status(429).json({ error: "Too many verification requests. Wait a minute and try again." });
     }
+
+    // --- Payment gate -----------------------------------------------------
+    // One successful ₦8,000 Paystack payment buys exactly one fetch-and-
+    // compare run. The browser sends the reference; this server re-checks it
+    // with Paystack (never trusts the client) and atomically claims it so a
+    // reference can never fund two verifications.
+    if (!paymentReference) {
+      return res.status(402).json({
+        error: "Payment required. Pay the ₦8,000 verification fee before fetching the official result.",
+        paymentRequired: true,
+      });
+    }
+    let payment = await db.getPaymentForUser(paymentReference, req.user?.id);
+    if (!payment) {
+      return res.status(402).json({
+        error: "That payment reference does not belong to your account.",
+        paymentRequired: true,
+      });
+    }
+    if (payment.status !== "success") {
+      const check = await paystack.verifyTransaction(paymentReference);
+      const paid =
+        check.ok &&
+        check.status === "success" &&
+        Number(check.amount) >= config.verificationFeeKobo &&
+        String(check.currency || "NGN").toUpperCase() === "NGN";
+      if (!paid) {
+        return res.status(402).json({
+          error: "Payment has not been confirmed. Complete the ₦8,000 payment and try again.",
+          paymentRequired: true,
+        });
+      }
+      payment = await db.markPaymentStatus(paymentReference, "success");
+    }
+    const claimed = await db.consumePayment(paymentReference, req.user?.id);
+    if (!claimed) {
+      return res.status(402).json({
+        error: "This payment has already been used for another verification. Pay again to run a new check.",
+        paymentRequired: true,
+      });
+    }
+    claimedPayment = paymentReference;
 
     const mimeType = `image/${mimeMatch[1] === "jpg" ? "jpeg" : mimeMatch[1]}`;
 
@@ -430,6 +480,15 @@ app.post("/api/verify", async (req, res) => {
     });
   } catch (e) {
     console.error("verify failed:", e);
+    // The run never reached the officer: release the fee so the same
+    // payment can fund a retry instead of charging for a failed response.
+    if (claimedPayment) {
+      try {
+        await db.releasePayment(claimedPayment);
+      } catch (releaseError) {
+        console.error("payment release failed:", releaseError);
+      }
+    }
     res.status(500).json({ error: "Verification could not be completed. Try again." });
   }
 });
@@ -438,6 +497,151 @@ app.post("/api/verify", async (req, res) => {
 app.get("/api/verify/meta", (_req, res) => {
   res.json({ boards: supportedBoards() });
 });
+
+// --- Verification fee (Paystack) -----------------------------------------
+// ₦8,000 per fetch-and-compare run. The browser never sees the secret key:
+// it asks this server to initialize a transaction, opens the Paystack popup
+// with the returned access data, then this server verifies the reference
+// before /api/verify will do any work.
+
+app.get("/api/payments/config", (_req, res) => {
+  res.json({
+    publicKey: config.paystackPublicKey,
+    amountKobo: config.verificationFeeKobo,
+    amount: config.verificationFeeKobo / 100,
+    currency: "NGN",
+    configured: Boolean(config.paystackSecretKey && config.paystackPublicKey),
+    testMode: config.testMode,
+  });
+});
+
+app.post("/api/payments/initialize", wrap(async (req, res) => {
+  // Test mode: no Paystack call. A paid row is created directly so the same
+  // gate in /api/verify (owner + success + unused) is still exercised.
+  if (config.testMode) {
+    if (rateLimited(`payments:${req.user.id}`, 20, 60 * 1000)) {
+      return res.status(429).json({ error: "Too many payment attempts. Wait a minute and try again." });
+    }
+    const b = req.body || {};
+    const reference = `testpay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    await db.createPayment({
+      reference,
+      userId: req.user.id,
+      amount: config.verificationFeeKobo,
+      currency: "NGN",
+      examType: String(b.examType ?? "").toLowerCase().trim(),
+      examNumber: String(b.examNumber ?? "").trim(),
+      examYear: String(b.examYear ?? "").trim(),
+    });
+    await db.markPaymentStatus(reference, "success");
+    return res.status(201).json({
+      reference,
+      testMode: true,
+      publicKey: "",
+      email: String(req.user.email || "").trim(),
+      amountKobo: config.verificationFeeKobo,
+      currency: "NGN",
+    });
+  }
+
+  if (!config.paystackSecretKey || !config.paystackPublicKey) {
+    return res.status(503).json({ error: "Card payments are not configured on this server yet." });
+  }
+  if (rateLimited(`payments:${req.user.id}`, 20, 60 * 1000)) {
+    return res.status(429).json({ error: "Too many payment attempts. Wait a minute and try again." });
+  }
+
+  const b = req.body || {};
+  const examType = String(b.examType ?? "").toLowerCase().trim();
+  const examNumber = String(b.examNumber ?? "").trim();
+  const examYear = String(b.examYear ?? "").trim();
+  const email = String(req.user.email || "").trim();
+  if (!EMAIL_RE.test(email)) {
+    return res.status(400).json({ error: "Your account has no valid email address for the receipt." });
+  }
+
+  // Server-generated reference: the client cannot choose its own or reuse
+  // one, and the prefix makes Paystack's dashboard readable.
+  const reference = `verifyai-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const init = await paystack.initializeTransaction({
+    email,
+    amountKobo: config.verificationFeeKobo,
+    reference,
+    metadata: {
+      purpose: "Verify AI result verification",
+      userId: req.user.id,
+      examType,
+      examNumber,
+      examYear,
+    },
+  });
+  if (!init.ok) {
+    return res.status(502).json({ error: init.message || "Could not start the payment. Try again." });
+  }
+
+  await db.createPayment({
+    reference: init.reference || reference,
+    userId: req.user.id,
+    amount: config.verificationFeeKobo,
+    currency: "NGN",
+    examType,
+    examNumber,
+    examYear,
+  });
+
+  res.status(201).json({
+    reference: init.reference || reference,
+    accessCode: init.accessCode,
+    authorizationUrl: init.authorizationUrl,
+    publicKey: config.paystackPublicKey,
+    email,
+    amountKobo: config.verificationFeeKobo,
+    currency: "NGN",
+  });
+}));
+
+app.post("/api/payments/verify", wrap(async (req, res) => {
+  const reference = String(req.body?.reference ?? "").trim();
+  if (!reference) return res.status(400).json({ error: "Missing payment reference." });
+
+  const payment = await db.getPaymentForUser(reference, req.user.id);
+  if (!payment) return res.status(404).json({ error: "Payment not found for this account." });
+  if (payment.status === "success") {
+    return res.json({ ok: true, status: "success", reference, amountKobo: payment.amount, currency: payment.currency });
+  }
+
+  const check = await paystack.verifyTransaction(reference);
+  if (!check.ok) {
+    return res.status(502).json({ error: check.message || "Could not confirm the payment with Paystack." });
+  }
+
+  const paid =
+    check.status === "success" &&
+    Number(check.amount) >= config.verificationFeeKobo &&
+    String(check.currency || "NGN").toUpperCase() === "NGN";
+
+  await db.markPaymentStatus(reference, paid ? "success" : (check.status === "failed" ? "failed" : "pending"));
+
+  if (!paid) {
+    return res.status(402).json({
+      error:
+        check.status === "success"
+          ? "The amount paid does not cover the ₦8,000 verification fee."
+          : `Payment was not completed (${check.status || "unknown"}).`,
+      status: check.status,
+    });
+  }
+
+  res.json({
+    ok: true,
+    status: "success",
+    reference,
+    amountKobo: check.amount,
+    currency: check.currency,
+    channel: check.channel,
+    paidAt: check.paidAt,
+  });
+}));
 
 app.post("/api/analyze", (req, res) => {
   const body = req.body || {};

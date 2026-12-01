@@ -4,7 +4,8 @@
 // provider handles token/PIN purchasing and wallet queries so the rest of
 // the app can obtain the credentials needed to check official board portals.
 //
-// Base endpoint: https://www.app.kakaverify.ng/auth/api/v1
+// Base endpoint: https://app.kakaverify.ng/auth/api/v1  (no "www": the www
+// host 301-redirects and the Authorization header is dropped on the redirect)
 // Auth:          Authorization: Bearer <API_KEY>
 // Billing:       Wallet-based (debit on purchase).
 
@@ -50,14 +51,16 @@ async function call(path, { method = "POST", body = null, timeoutMs = 20000 } = 
 export async function fetchWalletBalance() {
   const r = await call("/wallet/balance", { method: "GET" });
   if (!r.ok) return r;
-  const b = r.body?.data ?? r.body;
+  const d = r.body?.data ?? r.body;
+  // Live API shape: { data: { wallet: { main_wallet, ref_wallet } } }.
+  const w = d?.wallet ?? d;
   return {
     ok: true,
     source: "kakaverify",
     sourceLabel: "KakaVerify Wallet",
-    mainBalance: b?.main_balance ?? b?.mainBalance ?? b?.balance ?? null,
-    referralBalance: b?.referral_balance ?? b?.referralBalance ?? null,
-    currency: b?.currency || "NGN",
+    mainBalance: w?.main_wallet ?? w?.main_balance ?? w?.mainBalance ?? w?.balance ?? null,
+    referralBalance: w?.ref_wallet ?? w?.referral_balance ?? w?.referralBalance ?? null,
+    currency: w?.currency || d?.currency || "NGN",
     raw: r.body,
   };
 }

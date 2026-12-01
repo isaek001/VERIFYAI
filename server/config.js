@@ -26,6 +26,7 @@ function loadEnvFile() {
 loadEnvFile();
 
 const truthy = (v) => v === "1" || String(v).toLowerCase() === "true";
+const isProduction = Boolean(process.env.VERCEL || process.env.NODE_ENV === "production");
 
 export const config = {
   // Vision (photo -> extraction): auto | gemini | tesseract | off
@@ -48,8 +49,20 @@ export const config = {
 
   // KakaVerify.ng (https://developers.kakaverify.ng) — exam token/PIN provider.
   kakaverifyApiKey: process.env.KAKAVERIFY_API_KEY || "",
-  kakaverifyBaseUrl: (process.env.KAKAVERIFY_BASE_URL || "https://www.app.kakaverify.ng/auth/api/v1").replace(/\/+$/, ""),
+  kakaverifyBaseUrl: (process.env.KAKAVERIFY_BASE_URL || "https://app.kakaverify.ng/auth/api/v1").replace(/\/+$/, ""),
   kakaverifyPhone: process.env.KAKAVERIFY_PHONE || "",
+
+  // Paystack — the verification fee gate. The public key is served to the
+  // browser; the secret key stays server-side (transaction initialize +
+  // verify). Amounts are in kobo (₦8,000 = 800000 kobo).
+  paystackSecretKey: process.env.PAYSTACK_SECRET_KEY || "",
+  paystackPublicKey: process.env.PAYSTACK_PUBLIC_KEY || "",
+  verificationFeeKobo: Math.max(100, Number(process.env.VERIFICATION_FEE_KOBO) || 800000),
+
+  // Test mode: simulates the ₦8,000 payment and returns deterministic demo
+  // official results, so the whole flow can be exercised without charging a
+  // card or spending provider money. Never available in production.
+  testMode: !isProduction && truthy(process.env.TEST_MODE),
 };
 
 // Which real providers are fully configured (keys + tokens present).

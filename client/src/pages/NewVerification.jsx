@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { api } from "../api.js";
+import { payWithPaystack } from "../lib/paystack.js";
 import IntakeForm from "../components/intake/IntakeForm.jsx";
 import ComparisonResults from "../components/intake/ComparisonResults.jsx";
 import GuidanceCards from "../components/intake/GuidanceCards.jsx";
@@ -51,6 +52,25 @@ export default function NewVerification() {
   const [result, setResult] = useState(null);
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
+  // A paid-but-unspent Paystack reference. Kept here so a server-side failure
+  // (where the fee is released) does not make the officer pay twice.
+  const [paidReference, setPaidReference] = useState("");
+  const [testMode, setTestMode] = useState(false);
+
+  // Test mode is a server setting; the UI only reflects it so the officer is
+  // never misled into thinking a simulated run was a real check.
+  useEffect(() => {
+    let alive = true;
+    api
+      .paymentConfig()
+      .then((cfg) => {
+        if (alive) setTestMode(Boolean(cfg.testMode));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const setField = (key) => (e) => {
     const value = e.target.value;
@@ -64,12 +84,51 @@ export default function NewVerification() {
     setImage(null);
     setResult(null);
     setErrors({});
+    setPaidReference("");
   };
 
   const handleImage = (dataUrl) => {
     setImage(dataUrl);
     setFileName((name) => name || "result-photo.jpg");
     setErrors((errs) => (errs.image ? { ...errs, image: undefined } : errs));
+  };
+
+  // Opens Paystack for the ₦8,000 fee and confirms it server-side. Returns the
+  // confirmed reference; throws when the officer cancels or the charge fails.
+  const payForVerify = async () => {
+    const init = await api.initializePayment({
+      examType: form.examType,
+      examNumber: form.examNumber.trim(),
+      examYear: form.examYear.trim(),
+    });
+
+    // Test mode: the server already created a simulated paid reference.
+    if (init.testMode) {
+      setPaidReference(init.reference);
+      return init.reference;
+    }
+
+    const response = await payWithPaystack({
+      publicKey: init.publicKey,
+      email: init.email,
+      amountKobo: init.amountKobo,
+      reference: init.reference,
+      metadata: {
+        purpose: "Verify AI result verification",
+        examType: form.examType,
+        examNumber: form.examNumber.trim(),
+        examYear: form.examYear.trim(),
+      },
+    });
+    if (!response) {
+      const cancelled = new Error("Payment cancelled — the official result was not fetched.");
+      cancelled.cancelled = true;
+      throw cancelled;
+    }
+
+    const confirmed = await api.verifyPayment({ reference: response.reference || init.reference });
+    setPaidReference(confirmed.reference);
+    return confirmed.reference;
   };
 
   const runVerify = async () => {
@@ -81,7 +140,11 @@ export default function NewVerification() {
     }
 
     setBusy(true);
+    let reference = paidReference;
     try {
+      // The official fetch only runs after Paystack confirms the fee.
+      if (!reference) reference = await payForVerify();
+
       const data = await api.verify({
         examType: form.examType,
         examNumber: form.examNumber.trim(),
@@ -92,10 +155,15 @@ export default function NewVerification() {
         pinCode: form.pinCode.trim(),
         image,
         mimeType: mimeOf(image),
+        paymentReference: reference,
       });
+      // That reference is now spent on this successful run.
+      setPaidReference("");
       setResult(data);
       onToast(VERDICT_TOAST[data.comparison.verdict] || VERDICT_TOAST.incomplete);
     } catch (e) {
+      // A rejected reference (used/invalid) must not be retried for free.
+      if (e.status === 402) setPaidReference("");
       onToast(e.message || "Verification is unavailable right now. Please try again.");
     } finally {
       setBusy(false);
@@ -167,6 +235,16 @@ export default function NewVerification() {
         </div>
       </div>
 
+      {testMode && (
+        <div className="test-mode-banner" role="status">
+          <strong>Test mode</strong>
+          <span>
+            Payments are simulated and official records come from the demo fixture. No card is
+            charged and no provider wallet is used.
+          </span>
+        </div>
+      )}
+
       <IntakeForm
         form={form}
         setField={setField}
@@ -178,6 +256,7 @@ export default function NewVerification() {
         onClear={clearForm}
         onRun={runVerify}
         busy={busy}
+        testMode={testMode}
       />
 
       {result && <ComparisonResults result={result} busy={busy} onSave={save} />}

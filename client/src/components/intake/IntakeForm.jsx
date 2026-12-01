@@ -66,6 +66,7 @@ export default function IntakeForm({
   onClear,
   onRun,
   busy,
+  testMode = false,
 }) {
   const needsYear = true; // every board requires the exam year to query the official record
 
@@ -184,9 +185,19 @@ export default function IntakeForm({
           Clear form
         </button>
         <button className="btn primary" onClick={onRun} disabled={busy}>
-          <Icon d={icons.sparkles} size={16} /> {busy ? "Comparing..." : "Fetch official result & compare"}
+          <Icon d={icons.sparkles} size={16} />{" "}
+          {busy
+            ? "Processing..."
+            : testMode
+              ? "Simulate ₦8,000 & fetch result"
+              : "Pay ₦8,000 & fetch official result"}
         </button>
       </div>
+      <p className="fee-note">
+        {testMode
+          ? "Test mode: the ₦8,000 fee is simulated and the official record is a demo fixture. Nothing is charged."
+          : "The ₦8,000 verification fee covers all three results (WAEC, NECO, NABTEB). The official record is fetched and compared only after the payment succeeds."}
+      </p>
     </div>
   );
 }

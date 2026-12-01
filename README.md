@@ -50,6 +50,9 @@ production (never commit `.env` — it is gitignored):
 | `NECO_API_KEY` / `NECO_TOKEN` / `NECO_PAYREF` | for NECO | official NECO API |
 | `NABTEB_API_BASE_URL` | no | defaults to the public NABTEB API |
 | `KAKAVERIFY_API_KEY` / `KAKAVERIFY_BASE_URL` / `KAKAVERIFY_PHONE` | for KakaVerify | wallet + token purchases (costs money) |
+| `PAYSTACK_PUBLIC_KEY` / `PAYSTACK_SECRET_KEY` | for card payments | ₦8,000 verification fee (Paystack Popup + server-side verify) |
+| `VERIFICATION_FEE_KOBO` | no | fee override in kobo; defaults to `800000` (₦8,000) |
+| `TEST_MODE` | no | `1` simulates payment + official results (ignored in production) |
 | `ALLOW_DEMO_LOGIN` | no | `1` re-enables the demo account in production |
 | `ALLOWED_EMAIL_DOMAINS` | no | comma list; restricts sign-up to those domains |
 | `CORS_ORIGIN` | no | extra origins allowed to call the API cross-origin |
@@ -61,6 +64,13 @@ Production behaviour worth knowing:
 * **Fixtures fail closed.** `RESULT_PROVIDER=auto` only falls back to the demo
   fixture outside production; in production an unconfigured board returns a
   clear `not-configured` error instead of fabricated results.
+* **The ₦8,000 fee gates the fetch.** `POST /api/verify` refuses to run
+  without a Paystack reference that this server has confirmed and claimed.
+  Each successful payment funds exactly one fetch-and-compare run.
+* **Test mode is explicit.** With `TEST_MODE=1` outside production, the
+  payment is simulated (no card, no Paystack call) and every board returns the
+  demo fixture. The intake page shows a Test mode banner. Production ignores
+  `TEST_MODE` entirely.
 * **Sessions expire** after 7 days; expired tokens are rejected with `401`.
 * **Throttles** exist for login, sign-up and verification (per process — a
   shared store such as Upstash/KV is needed for global limits).

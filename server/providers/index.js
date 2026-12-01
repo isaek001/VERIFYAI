@@ -33,6 +33,17 @@ export function supportedBoards() {
 export async function fetchOfficialResult({ examType, examNumber, examYear, examSubType, phoneNumber, nin, gender, serialNumber, pinCode } = {}) {
   const board = String(examType || "").toLowerCase().trim();
 
+  // Test mode: deterministic demo results for every board. The payment gate
+  // still runs (the client asks the server for a simulated paid reference),
+  // but no provider is called and no wallet is debited.
+  if (config.testMode) {
+    return {
+      ...fetchFixture({ examType: board, examNumber, examYear }),
+      sourceLabel: "Test mode — simulated official result",
+      testMode: true,
+    };
+  }
+
   // NABTEB first: its official results API needs no key and can check with a
   // purchased ePIN, so it works in every provider mode (Kakaverify only sells
   // NABTEB tokens — it has no result-check endpoint of its own).

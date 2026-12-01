@@ -69,6 +69,12 @@ export const api = {
   analyze: (payload) => request("/api/analyze", { method: "POST", body: JSON.stringify(payload) }),
   // Exam verification: fetch official result + read photo + compare (pure).
   verify: (payload) => request("/api/verify", { method: "POST", body: JSON.stringify(payload) }),
+  // Verification fee (₦8,000 per run) — Paystack initialize + verify.
+  paymentConfig: () => request("/api/payments/config"),
+  initializePayment: (payload) =>
+    request("/api/payments/initialize", { method: "POST", body: JSON.stringify(payload) }),
+  verifyPayment: (payload) =>
+    request("/api/payments/verify", { method: "POST", body: JSON.stringify(payload) }),
   createRecord: (payload) => request("/api/records", { method: "POST", body: JSON.stringify(payload) }),
   updateRecord: (id, payload) =>
     request(`/api/records/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(payload) }),
